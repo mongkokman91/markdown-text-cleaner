@@ -30,7 +30,6 @@ import java.io.IOException
 class CleanerEditorViewModel : ViewModel() {
     internal var draft by mutableStateOf(CleanedTextDraft())
     internal var manualInput by mutableStateOf("")
-    internal var manualMode by mutableStateOf(false)
     internal var initialized = false
 }
 
@@ -67,7 +66,6 @@ class MainActivity : ComponentActivity() {
                     pendingSave = savedInstanceState.getString(PENDING_SAVE)
                 )
                 editor.manualInput = savedInstanceState.getString(MANUAL_INPUT).orEmpty()
-                editor.manualMode = savedInstanceState.getBoolean(MANUAL_MODE)
             }
         }
 
@@ -93,15 +91,12 @@ class MainActivity : ComponentActivity() {
                             .imePadding(),
                         cleanedText = editor.draft.text,
                         manualInput = editor.manualInput,
-                        manualMode = editor.manualMode,
                         onManualInputChanged = { editor.manualInput = it },
-                        onManualModeChanged = { editor.manualMode = it },
                         onCleanClicked = { cleanIntoEditor(editor.manualInput) },
                         onTextChanged = { editor.draft = editor.draft.edit(it) },
                         onClearClicked = {
                             editor.draft = editor.draft.clear()
                             editor.manualInput = ""
-                            editor.manualMode = false
                         },
                         onSaveClicked = { beginSave() },
                         onShareClicked = { shareCleanedText() },
@@ -119,7 +114,6 @@ class MainActivity : ComponentActivity() {
         editor.draft.text?.takeIf { it.length <= MAX_SAVED_CHARS }?.let { outState.putString(EDITED_TEXT, it) }
         editor.draft.pendingSave?.takeIf { it.length <= MAX_SAVED_CHARS }?.let { outState.putString(PENDING_SAVE, it) }
         editor.manualInput.takeIf { it.length <= MAX_SAVED_CHARS }?.let { outState.putString(MANUAL_INPUT, it) }
-        outState.putBoolean(MANUAL_MODE, editor.manualMode)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -131,7 +125,6 @@ class MainActivity : ComponentActivity() {
     private fun cleanIntoEditor(text: String) {
         editor.draft = editor.draft.clean(text)
         editor.manualInput = ""
-        editor.manualMode = false
     }
 
     private fun copyToClipboard(text: String) {
@@ -187,7 +180,6 @@ class MainActivity : ComponentActivity() {
         const val EDITED_TEXT = "editor.text"
         const val PENDING_SAVE = "editor.pendingSave"
         const val MANUAL_INPUT = "editor.manualInput"
-        const val MANUAL_MODE = "editor.manualMode"
         const val MAX_SAVED_CHARS = 32_768
     }
 }
@@ -197,9 +189,7 @@ fun MainScreen(
     modifier: Modifier = Modifier,
     cleanedText: String?,
     manualInput: String,
-    manualMode: Boolean,
     onManualInputChanged: (String) -> Unit,
-    onManualModeChanged: (Boolean) -> Unit,
     onCleanClicked: () -> Unit,
     onTextChanged: (String) -> Unit,
     onClearClicked: () -> Unit,
@@ -219,28 +209,7 @@ fun MainScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        if (cleanedText == null && !manualMode) {
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-                contentAlignment = Alignment.Center
-            ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        "No shared text received yet.",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.outline
-                    )
-                    Button(onClick = { onManualModeChanged(true) }) {
-                        Text("Paste Text Manually")
-                    }
-                }
-            }
-        } else if (cleanedText == null) {
+        if (cleanedText == null) {
             OutlinedTextField(
                 value = manualInput,
                 onValueChange = onManualInputChanged,
@@ -250,19 +219,12 @@ fun MainScreen(
                     .weight(1f),
                 textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Monospace)
             )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            Button(
+                onClick = onCleanClicked,
+                enabled = manualInput.isNotBlank(),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Button(onClick = onCleanClicked, modifier = Modifier.weight(1f)) {
-                    Text("Clean Text")
-                }
-                OutlinedButton(
-                    onClick = { onManualModeChanged(false) },
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text("Cancel")
-                }
+                Text("Clean Text")
             }
         } else {
             Row(
