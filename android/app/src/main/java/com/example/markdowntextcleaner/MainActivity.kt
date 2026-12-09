@@ -11,12 +11,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.background
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Share
@@ -24,27 +19,36 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
 import com.example.markdowntextcleaner.ui.theme.MarkdownTextCleanerTheme
 import java.io.IOException
 
+class CleanerEditorViewModel : ViewModel() {
+    internal var draft by mutableStateOf(CleanedTextDraft())
+    internal var manualInput by mutableStateOf("")
+    internal var manualMode by mutableStateOf(false)
+    internal var initialized = false
+}
+
 class MainActivity : ComponentActivity() {
 
-    private var cleanedText by mutableStateOf("")
+    private val editor by lazy(LazyThreadSafetyMode.NONE) {
+        ViewModelProvider(this)[CleanerEditorViewModel::class.java]
+    }
 
-    // Activity Result Launcher for SAF Create Document
     private val createDocumentLauncher = registerForActivityResult(
         ActivityResultContracts.CreateDocument("text/markdown")
     ) { uri: Uri? ->
-        if (uri != null) {
-            saveTextToUri(uri)
-        } else {
-            Toast.makeText(this, "Save cancelled", Toast.LENGTH_SHORT).show()
+        val text = editor.draft.pendingSave
+        editor.draft = editor.draft.endSave()
+        when {
+            uri == null -> Toast.makeText(this, "Save cancelled", Toast.LENGTH_SHORT).show()
+            text == null -> Toast.makeText(this, "Text is no longer available to save", Toast.LENGTH_SHORT).show()
+            else -> saveTextToUri(uri, text)
         }
     }
 
@@ -52,8 +56,20 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
-        // Handle incoming share intent
-        handleIntent(intent)
+        // A configuration change must not process the original share again or undo edits.
+        if (!editor.initialized) {
+            editor.initialized = true
+            if (savedInstanceState == null) {
+                handleIntent(intent)
+            } else {
+                editor.draft = CleanedTextDraft(
+                    text = savedInstanceState.getString(EDITED_TEXT),
+                    pendingSave = savedInstanceState.getString(PENDING_SAVE)
+                )
+                editor.manualInput = savedInstanceState.getString(MANUAL_INPUT).orEmpty()
+                editor.manualMode = savedInstanceState.getBoolean(MANUAL_MODE)
+            }
+        }
 
         setContent {
             MarkdownTextCleanerTheme {
@@ -68,33 +84,42 @@ class MainActivity : ComponentActivity() {
                                 titleContentColor = MaterialTheme.colorScheme.onPrimaryContainer
                             )
                         )
-                    },
-                    floatingActionButton = {
-                        ExtendedFloatingActionButton(
-                            onClick = {
-                                if (cleanedText.isNotEmpty()) {
-                                    createDocumentLauncher.launch("Cleaned_AI_Prompt.md")
-                                } else {
-                                    Toast.makeText(this, "No text to save", Toast.LENGTH_SHORT).show()
-                                }
-                            },
-                            icon = { Icon(painterResource(id = R.drawable.ic_save), contentDescription = "Save as .md") },
-                            text = { Text("Save as .md") },
-                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer
-                        )
                     }
                 ) { innerPadding ->
                     MainScreen(
-                        modifier = Modifier.padding(innerPadding),
-                        cleanedText = cleanedText,
-                        onTextChanged = { cleanedText = it },
+                        modifier = Modifier
+                            .padding(innerPadding)
+                            .consumeWindowInsets(innerPadding)
+                            .imePadding(),
+                        cleanedText = editor.draft.text,
+                        manualInput = editor.manualInput,
+                        manualMode = editor.manualMode,
+                        onManualInputChanged = { editor.manualInput = it },
+                        onManualModeChanged = { editor.manualMode = it },
+                        onCleanClicked = { cleanIntoEditor(editor.manualInput) },
+                        onTextChanged = { editor.draft = editor.draft.edit(it) },
+                        onClearClicked = {
+                            editor.draft = editor.draft.clear()
+                            editor.manualInput = ""
+                            editor.manualMode = false
+                        },
+                        onSaveClicked = { beginSave() },
                         onShareClicked = { shareCleanedText() },
-                        onCopyClicked = { copyToClipboard(cleanedText, showToast = true) }
+                        onCopyClicked = { editor.draft.textForExport?.let(::copyToClipboard) }
                     )
                 }
             }
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        // Small drafts can also survive process recreation. Larger drafts stay in the
+        // ViewModel during rotation without putting large payloads into Android's Binder.
+        editor.draft.text?.takeIf { it.length <= MAX_SAVED_CHARS }?.let { outState.putString(EDITED_TEXT, it) }
+        editor.draft.pendingSave?.takeIf { it.length <= MAX_SAVED_CHARS }?.let { outState.putString(PENDING_SAVE, it) }
+        editor.manualInput.takeIf { it.length <= MAX_SAVED_CHARS }?.let { outState.putString(MANUAL_INPUT, it) }
+        outState.putBoolean(MANUAL_MODE, editor.manualMode)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -103,100 +128,98 @@ class MainActivity : ComponentActivity() {
         handleIntent(intent)
     }
 
-    private fun copyToClipboard(text: String, showToast: Boolean = true) {
+    private fun cleanIntoEditor(text: String) {
+        editor.draft = editor.draft.clean(text)
+        editor.manualInput = ""
+        editor.manualMode = false
+    }
+
+    private fun copyToClipboard(text: String) {
         val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        val clip = ClipData.newPlainText("Cleaned Text", text)
-        clipboard.setPrimaryClip(clip)
-        if (showToast) {
-            Toast.makeText(this, "Copied cleaned text to clipboard", Toast.LENGTH_SHORT).show()
-        }
+        clipboard.setPrimaryClip(ClipData.newPlainText("Cleaned Text", text))
+        Toast.makeText(this, "Copied text to clipboard", Toast.LENGTH_SHORT).show()
     }
 
     private fun handleIntent(intent: Intent?) {
         if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
-            val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
-            if (sharedText != null) {
-                cleanedText = cleanMarkdownText(sharedText)
-                // Automatically copy the cleaned text to the clipboard as soon as it arrives.
-                copyToClipboard(cleanedText, showToast = true)
+            intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()?.let { text ->
+                cleanIntoEditor(text)
+                // Preserve the quick-copy behavior for use from Android's Share menu.
+                editor.draft.textForExport?.let(::copyToClipboard)
             }
         }
     }
 
-    private fun shareCleanedText() {
-        if (cleanedText.isEmpty()) {
-            Toast.makeText(this, "Nothing to share", Toast.LENGTH_SHORT).show()
-            return
+    private fun beginSave() {
+        if (editor.draft.textForExport == null || editor.draft.pendingSave != null) return
+        editor.draft = editor.draft.beginSave()
+        try {
+            createDocumentLauncher.launch("Cleaned_AI_Prompt.md")
+        } catch (e: android.content.ActivityNotFoundException) {
+            editor.draft = editor.draft.endSave()
+            Toast.makeText(this, "No app is available to save this file", Toast.LENGTH_LONG).show()
         }
-        val sendIntent: Intent = Intent().apply {
-            action = Intent.ACTION_SEND
-            putExtra(Intent.EXTRA_TEXT, cleanedText)
-            type = "text/plain"
-        }
-        val shareIntent = Intent.createChooser(sendIntent, "Share Cleaned Text")
-        startActivity(shareIntent)
     }
 
-    private fun saveTextToUri(uri: Uri) {
+    private fun shareCleanedText() {
+        val text = editor.draft.textForExport ?: return
+        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+            putExtra(Intent.EXTRA_TEXT, text)
+            type = "text/plain"
+        }
+        startActivity(Intent.createChooser(sendIntent, "Share Cleaned Text"))
+    }
+
+    private fun saveTextToUri(uri: Uri, text: String) {
         try {
             val outputStream = contentResolver.openOutputStream(uri)
                 ?: throw IOException("The file provider did not open the document.")
             outputStream.bufferedWriter(Charsets.UTF_8).use { writer ->
-                writer.write(cleanedText)
+                writer.write(text)
             }
             Toast.makeText(this, "Saved successfully!", Toast.LENGTH_SHORT).show()
         } catch (e: Exception) {
             Toast.makeText(this, "Failed to save: ${e.message}", Toast.LENGTH_LONG).show()
         }
     }
+
+    private companion object {
+        const val EDITED_TEXT = "editor.text"
+        const val PENDING_SAVE = "editor.pendingSave"
+        const val MANUAL_INPUT = "editor.manualInput"
+        const val MANUAL_MODE = "editor.manualMode"
+        const val MAX_SAVED_CHARS = 32_768
+    }
 }
 
 @Composable
 fun MainScreen(
     modifier: Modifier = Modifier,
-    cleanedText: String,
+    cleanedText: String?,
+    manualInput: String,
+    manualMode: Boolean,
+    onManualInputChanged: (String) -> Unit,
+    onManualModeChanged: (Boolean) -> Unit,
+    onCleanClicked: () -> Unit,
     onTextChanged: (String) -> Unit,
+    onClearClicked: () -> Unit,
+    onSaveClicked: () -> Unit,
     onShareClicked: () -> Unit,
     onCopyClicked: () -> Unit
 ) {
-    val wordCount = if (cleanedText.isEmpty()) 0 else cleanedText.split(Regex("\\s+")).size
-    val charCount = cleanedText.length
-    val context = LocalContext.current
+    val content = cleanedText.orEmpty()
+    val wordCount = remember(content) {
+        val trimmed = content.trim()
+        if (trimmed.isEmpty()) 0 else trimmed.split(Regex("\\s+")).size
+    }
 
     Column(
         modifier = modifier
             .fillMaxSize()
             .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Status Indicator
-        Card(
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                contentColor = MaterialTheme.colorScheme.onSurfaceVariant
-            ),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Text Processed: $wordCount words | $charCount characters",
-                    style = MaterialTheme.typography.bodyMedium
-                )
-            }
-        }
-
-        // Action controls if they want to paste manually
-        var manualInput by remember { mutableStateOf("") }
-        var isManualMode by remember { mutableStateOf(false) }
-
-        if (cleanedText.isEmpty() && !isManualMode) {
-            // Empty state helper
+        if (cleanedText == null && !manualMode) {
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -212,107 +235,73 @@ fun MainScreen(
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.outline
                     )
-                    Button(onClick = { isManualMode = true }) {
+                    Button(onClick = { onManualModeChanged(true) }) {
                         Text("Paste Text Manually")
                     }
                 }
             }
-        } else if (isManualMode && cleanedText.isEmpty()) {
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+        } else if (cleanedText == null) {
+            OutlinedTextField(
+                value = manualInput,
+                onValueChange = onManualInputChanged,
+                label = { Text("Paste Markdown or text to clean") },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Monospace)
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                OutlinedTextField(
-                    value = manualInput,
-                    onValueChange = { manualInput = it },
-                    label = { Text("Paste Markdown or text to clean") },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
-                    textStyle = androidx.compose.ui.text.TextStyle(fontFamily = FontFamily.Monospace)
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                Button(onClick = onCleanClicked, modifier = Modifier.weight(1f)) {
+                    Text("Clean Text")
+                }
+                OutlinedButton(
+                    onClick = { onManualModeChanged(false) },
+                    modifier = Modifier.weight(1f)
                 ) {
-                    Button(
-                        onClick = {
-                            val cleanResult = cleanMarkdownText(manualInput)
-                            onTextChanged(cleanResult)
-                            isManualMode = false
-                        },
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text("Clean Text")
-                    }
-                    OutlinedButton(
-                        onClick = { isManualMode = false },
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text("Cancel")
-                    }
+                    Text("Cancel")
                 }
             }
         } else {
-            // Main Cleaned Text Viewer
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        "Cleaned Text Preview:",
-                        style = MaterialTheme.typography.titleMedium
-                    )
-                    IconButton(onClick = onCopyClicked) {
-                        Icon(imageVector = Icons.Default.ContentCopy, contentDescription = "Copy Text")
-                    }
-                    IconButton(onClick = onShareClicked) {
-                        Icon(imageVector = Icons.Default.Share, contentDescription = "Share Text")
-                    }
+                Text(
+                    text = "$wordCount words | ${content.length} characters",
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(onClick = onCopyClicked, enabled = content.isNotEmpty()) {
+                    Icon(Icons.Default.ContentCopy, contentDescription = "Copy Text")
                 }
+                IconButton(onClick = onShareClicked, enabled = content.isNotEmpty()) {
+                    Icon(Icons.Default.Share, contentDescription = "Share Text")
+                }
+            }
 
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                        .verticalScroll(rememberScrollState()),
-                    shape = MaterialTheme.shapes.medium,
-                    border = CardDefaults.outlinedCardBorder(),
-                    color = MaterialTheme.colorScheme.surface
-                ) {
-                    SelectionContainer {
-                        Text(
-                            text = cleanedText,
-                            modifier = Modifier.padding(16.dp),
-                            style = MaterialTheme.typography.bodyLarge,
-                            fontFamily = FontFamily.Monospace
-                        )
-                    }
-                }
-                
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Button(
-                        onClick = {
-                            // Reset
-                            onTextChanged("")
-                            manualInput = ""
-                            isManualMode = false
-                        },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.error,
-                            contentColor = MaterialTheme.colorScheme.onError
-                        )
-                    ) {
-                        Text("Clear")
-                    }
+            OutlinedTextField(
+                value = cleanedText,
+                onValueChange = onTextChanged,
+                label = { Text("Edit cleaned text") },
+                // The input manages cursor, selection and scrolling itself.
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Monospace)
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                OutlinedButton(onClick = onClearClicked) { Text("Clear") }
+                Button(onClick = onSaveClicked, enabled = content.isNotEmpty()) {
+                    Icon(painterResource(R.drawable.ic_save), contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Save as .md")
                 }
             }
         }

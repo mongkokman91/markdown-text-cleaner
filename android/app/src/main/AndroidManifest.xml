@@ -10,6 +10,7 @@
         android:theme="@style/Theme.MarkdownTextCleaner">
         <activity
             android:name=".MainActivity"
+            android:windowSoftInputMode="adjustResize"
             android:exported="true"
             android:label="Markdown Text Cleaner"
             android:theme="@style/Theme.MarkdownTextCleaner">
