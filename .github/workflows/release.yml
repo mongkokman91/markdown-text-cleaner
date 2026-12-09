@@ -1,0 +1,109 @@
+name: Signed Android release
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the signed APK to the public release feed
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: cleaner-release
+  cancel-in-progress: false
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.6'
+      - run: gradle --no-daemon testDebugUnitTest assembleRelease
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: cleaner-unsigned
+          path: android/app/build/outputs/apk/release/app-release-unsigned.apk
+          if-no-files-found: error
+          retention-days: 3
+  sign:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: android-release
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: cleaner-unsigned
+          path: unsigned
+      - name: Sign and verify the APK
+        env:
+          KEYSTORE_B64: ${{ secrets.CLEANER_KEYSTORE_B64 }}
+          KEYSTORE_PASS: ${{ secrets.CLEANER_KEYSTORE_PASS }}
+          CERT_SHA256: ${{ vars.CLEANER_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          : "${KEYSTORE_B64:?Configure the release key}" "${KEYSTORE_PASS:?Configure the release key password}"
+          cert="${CERT_SHA256,,}"
+          [[ "$cert" =~ ^[a-f0-9]{64}$ ]]
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          if [[ ! -x "$bt/apksigner" ]]; then sdkmanager 'build-tools;35.0.0'; fi
+          input=unsigned/app-release-unsigned.apk
+          line=$("$bt/aapt" dump badging "$input" | sed -n '1p')
+          read -r code name <<< "$(sed -n "s/^package: name='com.example.markdowntextcleaner' versionCode='\([0-9]*\)' versionName='\([0-9.]*\)'.*$/\1 \2/p" <<< "$line")"
+          [[ "$code" =~ ^[1-9][0-9]*$ && "$name" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]
+          key=$(mktemp "$RUNNER_TEMP/cleaner-key.XXXXXX")
+          trap 'rm -f -- "$key"' EXIT
+          printf '%s' "$KEYSTORE_B64" | base64 --decode > "$key"
+          mkdir signed
+          apk=signed/Markdown-Text-Cleaner.apk
+          "$bt/apksigner" sign --ks "$key" --ks-type PKCS12 --ks-key-alias cleaner --ks-pass env:KEYSTORE_PASS --key-pass env:KEYSTORE_PASS --v4-signing-enabled false --out "$apk" "$input"
+          actual=$("$bt/apksigner" verify --print-certs "$apk" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
+          [[ "$actual" == "$cert" ]]
+          printf '%s\n' "$code" > signed/version-code
+          printf '%s\n' "$name" > signed/version-name
+          (cd signed && sha256sum Markdown-Text-Cleaner.apk > SHA256SUMS)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: cleaner-signed
+          path: signed/
+          if-no-files-found: error
+          retention-days: 14
+  publish:
+    if: inputs.publish
+    needs: sign
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: cleaner-signed
+          path: signed
+      - name: Publish only the verified build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          (cd signed && sha256sum --check --strict SHA256SUMS)
+          code=$(cat signed/version-code)
+          name=$(cat signed/version-name)
+          [[ "$code" =~ ^[1-9][0-9]*$ && "$name" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]
+          latest=$(gh api "repos/$GH_REPO/releases?per_page=100" --jq '[.[] | select(.draft == false) | .assets[] | select(.name == "version-code") | .id] | first // ""')
+          if [[ -n "$latest" ]]; then
+            old=$(gh api -H 'Accept: application/octet-stream' "repos/$GH_REPO/releases/assets/$latest")
+            [[ "$old" =~ ^[1-9][0-9]*$ ]] && (( code > old )) || { echo "Version code did not increase"; exit 1; }
+          fi
+          gh release create "v$name" signed/Markdown-Text-Cleaner.apk signed/SHA256SUMS signed/version-code \
+            --target "$GITHUB_SHA" --title "Markdown Text Cleaner $name" --generate-notes --latest

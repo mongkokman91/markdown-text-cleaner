@@ -5,11 +5,12 @@
         android:allowBackup="true"
         android:icon="@mipmap/ic_launcher"
         android:label="Markdown Text Cleaner"
-        android:roundIcon="@mipmap/ic_launcher_round"
+        android:roundIcon="@mipmap/ic_launcher"
         android:supportsRtl="true"
         android:theme="@style/Theme.MarkdownTextCleaner">
         <activity
             android:name=".MainActivity"
+            android:windowSoftInputMode="adjustResize"
             android:exported="true"
             android:label="Markdown Text Cleaner"
             android:theme="@style/Theme.MarkdownTextCleaner">
