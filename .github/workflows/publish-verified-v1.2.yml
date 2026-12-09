@@ -1,0 +1,36 @@
+name: Publish the approved Cleaner v1.2
+on:
+  push:
+    branches: [dot/publish-verified-v1.2]
+    paths: [.github/workflows/publish-verified-v1.2.yml]
+permissions:
+  actions: read
+  contents: write
+concurrency:
+  group: publish-exact-cleaner-v1.2
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.repository == 'mongkokman91/markdown-text-cleaner'
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: mongkokman91/markdown-text-cleaner
+    steps:
+      - name: Publish the already signed v1.2 APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          run=48401889849
+          target=23617beb8f03d6f57ece44a1b9cb967c6afca1e8
+          metadata=$(gh run view "$run" --json headSha,conclusion,jobs)
+          jq -e --arg sha "$target" '.headSha == $sha and .conclusion == "success" and any(.jobs[]; .name == "sign" and .conclusion == "success") and any(.jobs[]; .name == "publish" and .conclusion == "skipped")' <<< "$metadata"
+          if gh release view v1.2 >/dev/null 2>&1; then
+            echo 'v1.2 already exists; refusing to overwrite it.'
+            exit 1
+          fi
+          gh run download "$run" -n cleaner-signed -D validated
+          [[ "$(cat validated/version-name)" == 1.2 && "$(cat validated/version-code)" == 3 ]]
+          printf '%s  %s\n' 043471529997f97f7eb98c7daf7c160d3f1d904a4d3aaaa343578b6edc42d20f validated/Markdown-Text-Cleaner.apk | sha256sum --check --strict
+          gh release create v1.2 validated/Markdown-Text-Cleaner.apk --latest --target "$target" --title "Markdown Text Cleaner 1.2" --notes "Paste directly into the first screen, then edit, copy, share or save the cleaned text."
+          gh release view v1.2 --json isDraft,isPrerelease,url,assets
