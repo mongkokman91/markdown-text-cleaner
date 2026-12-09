@@ -31,8 +31,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.markdowntextcleaner.ui.theme.MarkdownTextCleanerTheme
-import java.io.BufferedWriter
-import java.io.OutputStreamWriter
+import java.io.IOException
 
 class MainActivity : ComponentActivity() {
 
@@ -140,10 +139,10 @@ class MainActivity : ComponentActivity() {
 
     private fun saveTextToUri(uri: Uri) {
         try {
-            contentResolver.openOutputStream(uri)?.use { outputStream ->
-                BufferedWriter(OutputStreamWriter(outputStream)).use { writer ->
-                    writer.write(cleanedText)
-                }
+            val outputStream = contentResolver.openOutputStream(uri)
+                ?: throw IOException("The file provider did not open the document.")
+            outputStream.bufferedWriter(Charsets.UTF_8).use { writer ->
+                writer.write(cleanedText)
             }
             Toast.makeText(this, "Saved successfully!", Toast.LENGTH_SHORT).show()
         } catch (e: Exception) {
