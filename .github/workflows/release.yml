@@ -1,5 +1,10 @@
 name: Signed Android release
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'android/**'
+      - '.github/workflows/release.yml'
   workflow_dispatch:
     inputs:
       publish:
@@ -80,7 +85,7 @@ jobs:
           if-no-files-found: error
           retention-days: 14
   publish:
-    if: inputs.publish
+    if: github.event_name == 'workflow_dispatch' && inputs.publish
     needs: sign
     permissions:
       contents: write
