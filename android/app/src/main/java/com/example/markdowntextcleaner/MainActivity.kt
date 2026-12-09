@@ -134,11 +134,19 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIntent(intent: Intent?) {
-        if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
-            intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()?.let { text ->
-                cleanIntoEditor(text)
-                // Preserve the quick-copy behavior for use from Android's Share menu.
-                editor.draft.textForExport?.let(::copyToClipboard)
+        if (intent?.type != "text/plain") return
+        when (intent.action) {
+            Intent.ACTION_PROCESS_TEXT -> {
+                // Do not replace the source selection or touch the clipboard. Open the
+                // regular editor containing the cleaned result for review and export.
+                intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString()?.let(::cleanIntoEditor)
+            }
+            Intent.ACTION_SEND -> {
+                intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()?.let { text ->
+                    cleanIntoEditor(text)
+                    // Preserve quick copy when explicitly shared from another app.
+                    editor.draft.textForExport?.let(::copyToClipboard)
+                }
             }
         }
     }
